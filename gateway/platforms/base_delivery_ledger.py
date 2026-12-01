@@ -20,13 +20,26 @@ async def ledger_bracket(adapter: Any, event: Any, session_key: str, text_conten
                          is_ephemeral_response: bool = False) -> "tuple[Any, Any]":
     """Use the current delivery adapter and ledger the routing used by the same send. A row saved
     without a send (``ledger_attempted``) resolves the same routing, or a relay replay of it
-    would have no tenant to send to."""
+    would have no tenant to send to. An unledgered send refused because a reconcile or reconnect
+    retired that adapter mid-send is sent once more on its replacement, with the same routing (a
+    ledgered one is marked failed and the reconnect sweep resends it, ``finalize_final_obligation``).
+    Returns the send result with the adapter that owns it."""
     delivery_adapter = adapter._final_delivery_adapter(event.source)
     send_metadata = delivery_adapter._final_delivery_metadata(event.source, metadata or {})
     obligation_id = await adapter._record_delivery_obligation(
         event, session_key, text_content, delivery_adapter, is_ephemeral_response,
         routing_metadata=send_metadata)
     result = await send(delivery_adapter, obligation_id, send_metadata)
+    # Not after a partial delivery or a timeout: the head (or all of it) may already be on screen.
+    if (obligation_id is None and not result.success and not delivery_adapter.is_connected
+            and (live := adapter._final_delivery_adapter(event.source)) is not delivery_adapter
+            and not adapter._is_partial_delivery(result) and not adapter._is_timeout_error(result.error)):
+        logger.warning("[%s] Final send to %s failed on a retired adapter (%s); retrying once on the "
+                       "current one", delivery_adapter.name, event.source.chat_id, result.error)
+        delivery_adapter = live
+        # Keep the routing resolved for the first send; the replacement only fills what it lacks.
+        send_metadata = delivery_adapter._final_delivery_metadata(event.source, send_metadata)
+        result = await send(delivery_adapter, obligation_id, send_metadata)
     if obligation_id is not None:
         await adapter._finalize_delivery_obligation(obligation_id, result, event, delivery_adapter)
     return result, delivery_adapter

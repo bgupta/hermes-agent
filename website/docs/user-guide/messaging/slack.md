@@ -298,9 +298,49 @@ Then in Slack:
 4. **Save**. Slack will prompt to reinstall the app if scopes or slash
    commands changed.
 
+### Multiple apps: a per-profile command prefix
+
+When several Hermes apps share a Slack workspace, give each app its own umbrella
+slash command to avoid competing for `/hermes`, `/help`, `/stop`, and other native
+names. For example, generate a Neo manifest that registers **only `/neo`**:
+
+```bash
+hermes slack manifest --name Neo --no-assistant --command-prefix neo --write neo-slack-manifest.json
+```
+
+Match that name in the owning profile's `config.yaml` (not the top-level `slack`
+settings block):
+
+```yaml
+platforms:
+  slack:
+    extra:
+      command_prefix: neo
+```
+
+The exact key is `platforms.slack.extra.command_prefix`. To set it with the CLI,
+use `hermes -p <profile> config set platforms.slack.extra.command_prefix neo`.
+This is a per-profile setting, not an environment variable. It takes effect when
+that adapter next starts; generating a manifest does not change runtime config.
+Apply the matching manifest to the app as well: the listener and Slack's command
+registrations must agree.
+
+With this setting, the listener accepts only `/neo`, not `/hermes` or standalone
+native slashes. Use `/neo help`, `/neo stop`, or `/neo model <name>` for gateway
+commands; `/neo hello there` is a regular message, and bare `/neo` shows help.
+Subcommands, aliases, plugin commands, and the `compact` → `compress` shorthand
+use the same parsing as the default `/hermes` umbrella.
+
+Prefixes must be 1–32 lowercase ASCII letters, digits, hyphens, or underscores,
+without a leading `/`; Slack built-in reserved names such as `status` are rejected.
+Invalid values fail rather than silently falling back to shared command names.
+Omit the setting (or set it to YAML `null`) and omit `--command-prefix` to retain
+the default `/hermes` **plus native commands**. Explicitly choosing `hermes`
+registers **only `/hermes`**. The flag also works with `--slashes-only`.
+
 ### Legacy `/hermes <subcommand>` still works
 
-For backward compatibility with older manifests, you can still type
+With the default configuration, for backward compatibility with older manifests, you can still type
 `/hermes bg run the tests` — Hermes routes it the same way as `/bg
 run the tests`. Free-form questions also work: `/hermes what's the
 weather?` is treated as a regular message.

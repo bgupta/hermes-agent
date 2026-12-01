@@ -1638,11 +1638,11 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 "`hermes slack manifest`)",
                 (event or {}).get("type", (body or {}).get("event", {}).get("type", "unknown")))
 
-        # Every COMMAND_REGISTRY command is a native slash via one regex matcher. Commands must
-        # ALSO be declared in the app manifest (`hermes slack manifest`): Socket Mode won't
-        # deliver undeclared commands at all.
+        # An explicit profile prefix owns only its umbrella; otherwise expose native commands.
+        # Match the app manifest (`hermes slack manifest --command-prefix NAME`): Socket Mode
+        # won't deliver undeclared commands at all.
         from hermes_cli.commands_platforms import slack_native_slashes
-        _slash_names = [name for name, _d, _h in slack_native_slashes()]
+        _slash_names = [name for name, _d, _h in slack_native_slashes(self.config.extra.get("command_prefix"))]
         if _slash_names:
             _slash_pattern = re.compile(
                 r"^/(?:" + "|".join(re.escape(n) for n in _slash_names) + r")$")
@@ -6184,14 +6184,14 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         await self._handle_slash_command(command)
 
     async def _handle_slash_command(self, command: dict) -> None:
-        """Slash commands: native ``/<command> [args]`` for every COMMAND_REGISTRY entry, or
-        ``/hermes <subcommand> [args]``; other text after ``/hermes`` is a regular message."""
+        """Native ``/<command> [args]`` or the profile's umbrella (default ``/hermes``).
+        Umbrella subcommands map via the registry; other text is a regular message."""
         user_id = command.get("user_id", "")
         channel_id = command.get("channel_id", "")
         team_id = command.get("team_id", "")
         if team_id and channel_id:
             self._remember_channel_team(channel_id, team_id)
-        text = slash_command_text(command)
+        text = slash_command_text(command, command_prefix=self.config.extra.get("command_prefix"))
         thread_id = slash_thread_id(command)
         if self._slash_channel_gated(channel_id):
             logger.debug("[Slack] Ignoring slash command in ignored/non-allowed channel: %s", channel_id)

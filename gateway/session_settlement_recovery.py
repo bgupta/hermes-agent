@@ -393,16 +393,26 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
                 from gateway.session_ingress import fire_post_delivery
                 await fire_post_delivery(authority, admission_id)
             from gateway.session_ingress import waiter_replies
-            waiter_replies(authority).pop(admission_id, None)
+            native_delivery = waiter_replies(authority).pop(admission_id, None)
             # Taken on every exit, so a turn that never settled leaves no reset for a later one.
             reset = authority.deferred_resets.pop(live.route, None)
         await authority._run_deferred_reset(live.route, reset)
-        from gateway.session_ingress import deliver_settled, fire_post_delivery
+        from gateway.session_ingress import deliver_settled, fire_post_delivery, take_orphaned_waiter
         await deliver_settled(authority, admission_id)
         await fire_post_delivery(authority, admission_id)
+        # No await between this check and the waiter's resolution: a waiter cancelled after that
+        # already holds the reply, and orphan_native_waiter sends it.
+        if native_delivery is not None and take_orphaned_waiter(authority, admission_id):
+            logger.warning('Reply for admission %s lost its delivery waiter while it settled (its adapter '
+                           'task was cancelled, e.g. by a platform reconcile); the drain delivers it on '
+                           'the current adapter', admission_id)
+            authority.pending_deliveries[admission_id] = native_delivery
+            await deliver_settled(authority, admission_id)
         await authority._resolve_settled_waiter(admission_id, response)
         return True
     finally:
+        from gateway.session_ingress import take_orphaned_waiter
+        take_orphaned_waiter(authority, admission_id)  # an unsettled turn's mark goes with it
         # A resolution that raced this drain handed its collection here (``_resolved_unknown``):
         # honour it on every exit, settled or not.
         owed = admission_id in getattr(authority, '_drain_owned_collection', ())

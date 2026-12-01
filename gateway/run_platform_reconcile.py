@@ -798,7 +798,8 @@ class GatewayPlatformReconcileMixin:
         profile it routed to), bounded by ``agent.restart_drain_timeout``: a retired adapter delivers the
         reply it owes. A turn with no known source counts when it runs on the same platform."""
         from hermes_cli.gateway import _get_restart_drain_timeout
-        deadline = time.monotonic() + await asyncio.to_thread(_get_restart_drain_timeout)
+        budget = await asyncio.to_thread(_get_restart_drain_timeout)
+        deadline = time.monotonic() + budget
 
         def _answers(key: str) -> bool:
             source = self._get_cached_session_source(key)
@@ -812,8 +813,11 @@ class GatewayPlatformReconcileMixin:
 
         busy = _busy()
         if busy:
-            logger.info("Platform reconcile: %s waits for %d in-flight turn(s) before it goes down",
-                        platform.value, len(busy))
+            # The default budget (agent.restart_drain_timeout) is 0: no wait. A turn still running
+            # when the adapter goes down keeps running; the drain delivers its reply on the
+            # replacement adapter (session_ingress.orphan_native_waiter).
+            logger.info("Platform reconcile: %s waits up to %.0fs for %d in-flight turn(s) before it goes down",
+                        platform.value, budget, len(busy))
         while busy and time.monotonic() < deadline and getattr(self, "_running", False):
             await asyncio.sleep(_TURN_POLL_SECS)
             busy = _busy()

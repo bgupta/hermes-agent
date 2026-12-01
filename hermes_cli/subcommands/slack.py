@@ -26,6 +26,10 @@ def build_slack_parser(subparsers, *, cmd_slack: Callable) -> None:
         "writes to $HERMES_HOME/slack-manifest.json.")
     slack_manifest.add_argument("--name", default=None, help='Bot display name (default: "Hermes")')
     slack_manifest.add_argument(
+        "--command-prefix", default=None, metavar="NAME",
+        help="Register ONLY /NAME (e.g. neo), matching platforms.slack.extra.command_prefix. "
+        "Without this flag, register /hermes and the native gateway commands.")
+    slack_manifest.add_argument(
         "--description", default=None, help="Bot description shown in Slack's app directory.")
     slack_long_description = slack_manifest.add_mutually_exclusive_group()
     slack_long_description.add_argument(

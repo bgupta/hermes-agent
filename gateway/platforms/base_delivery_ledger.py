@@ -16,11 +16,21 @@ async def ledger_bracket(adapter: Any, event: Any, session_key: str, text_conten
                          send: Callable[[Any, Optional[str]], Awaitable[Any]], *,
                          is_ephemeral_response: bool = False) -> "tuple[Any, Any]":
     """Resolve the CURRENT delivery adapter, record, ``send(delivery_adapter, obligation_id)``, finalize.
-    Returns the send result with the adapter that owns it."""
+    An unledgered send refused because a reconcile or reconnect retired that adapter mid-send is sent
+    once more on its replacement (a ledgered one is marked failed and the reconnect sweep resends it,
+    ``finalize_final_obligation``). Returns the send result with the adapter that owns it."""
     delivery_adapter = adapter._final_delivery_adapter(event.source)
     obligation_id = await adapter._record_delivery_obligation(
         event, session_key, text_content, delivery_adapter, is_ephemeral_response)
     result = await send(delivery_adapter, obligation_id)
+    # Not after a partial delivery or a timeout: the head (or all of it) may already be on screen.
+    if (obligation_id is None and not result.success and not delivery_adapter.is_connected
+            and (live := adapter._final_delivery_adapter(event.source)) is not delivery_adapter
+            and not adapter._is_partial_delivery(result) and not adapter._is_timeout_error(result.error)):
+        logger.warning("[%s] Final send to %s failed on a retired adapter (%s); retrying once on the "
+                       "current one", delivery_adapter.name, event.source.chat_id, result.error)
+        delivery_adapter = live
+        result = await send(delivery_adapter, obligation_id)
     if obligation_id is not None:
         await adapter._finalize_delivery_obligation(obligation_id, result, event, delivery_adapter)
     return result, delivery_adapter

@@ -5,16 +5,18 @@ from __future__ import annotations
 from typing import Optional
 
 
-def slash_command_text(command: dict) -> str:
+def slash_command_text(command: dict, *, command_prefix: str | None = None) -> str:
     """Gateway message text for a slash payload. Native slashes keep Slack's raw argument
-    payload verbatim (internal/trailing spacing). ``/hermes`` (or a missing ``command``) maps
+    payload verbatim (internal/trailing spacing). The configured umbrella (default ``/hermes``)
+    or a missing ``command`` maps
     ``<subcommand> [args]`` via the registry, else free-form text is a regular question."""
+    from hermes_cli.commands_platforms import slack_subcommand_map, validate_slack_command_prefix
+    command_prefix = validate_slack_command_prefix(command_prefix)
     slash_name = (command.get("command") or "").lstrip("/").strip()
     raw_text = str(command.get("text") or "")
-    if slash_name not in {"hermes", ""}:
+    if slash_name not in {command_prefix or "hermes", ""}:
         return f"/{slash_name}" if not raw_text else f"/{slash_name} {raw_text}"
     legacy_text = raw_text.strip()
-    from hermes_cli.commands_platforms import slack_subcommand_map
     subcommand_map = slack_subcommand_map()
     subcommand_map["compact"] = "/compress"
     first_word = legacy_text.split()[0] if legacy_text.split() else ""

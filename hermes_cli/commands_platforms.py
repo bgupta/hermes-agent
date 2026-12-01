@@ -422,11 +422,32 @@ def _sanitize_slack_name(raw: str) -> str:
     return _SLACK_INVALID_CHARS.sub("", raw.lower()).strip("-_")[:_SLACK_NAME_LIMIT]
 
 
-def slack_native_slashes() -> list[tuple[str, str, str]]:
+def validate_slack_command_prefix(command_prefix: str | None) -> str | None:
+    """Validate an explicit umbrella name without silently changing the app's identity.
+
+    ``None`` keeps legacy native registrations; an explicit name opts into exclusive mode.
+    """
+    if command_prefix is None:
+        return None
+    if (not isinstance(command_prefix, str)
+            or re.fullmatch(r"[a-z0-9_-]{1,32}", command_prefix) is None):
+        raise ValueError("command_prefix must be 1-32 lowercase letters, digits, hyphens or "
+                         "underscores, without a leading slash")
+    if command_prefix in _SLACK_RESERVED_COMMANDS:
+        raise ValueError(f"command_prefix {command_prefix!r} is reserved by Slack")
+    return command_prefix
+
+
+def slack_native_slashes(command_prefix: str | None = None) -> list[tuple[str, str, str]]:
     """(slash_name, description, usage_hint) triples for Slack: every gateway-available command
     (canonical names first so they win slots at the cap, then aliases, then plugins) becomes a
     standalone slash, deduped and clamped to the 50-command cap; Slack built-ins and
-    _SLACK_VIA_HERMES_ONLY are skipped. ``/hermes`` is always first for anything dropped."""
+    _SLACK_VIA_HERMES_ONLY are skipped. ``/hermes`` is always first for anything dropped.
+    An explicit ``command_prefix`` instead registers ONLY that umbrella command, avoiding
+    workspace-wide collisions between apps (including native commands such as ``/help``)."""
+    command_prefix = validate_slack_command_prefix(command_prefix)
+    if command_prefix is not None:
+        return [(command_prefix, t("slash.hermes.description"), "[subcommand] [args]")]
     available = _gateway_available_commands()
     wanted = [(cmd.name, cmd.describe(), cmd.args_hint or "") for cmd in available]
     wanted += [(alias, t("slash.shared.slack_alias_for", name=cmd.name, description=cmd.describe()),
@@ -449,11 +470,12 @@ def slack_native_slashes() -> list[tuple[str, str, str]]:
 
 
 def slack_app_manifest(
-    request_url: str = "https://hermes-agent.local/slack/commands") -> dict[str, Any]:
+    request_url: str = "https://hermes-agent.local/slack/commands", *,
+    command_prefix: str | None = None) -> dict[str, Any]:
     """``features.slash_commands`` manifest portion only (decoupled from the rest of the manifest
     users configure in the Slack UI); ``request_url`` is schema-required, ignored in Socket Mode."""
     slashes = []
-    for name, desc, usage in slack_native_slashes():
+    for name, desc, usage in slack_native_slashes(command_prefix):
         entry = {"command": f"/{name}", "description": desc or t("slash.shared.plugin_default_desc", name=name),
                  "should_escape": False, "url": request_url}
         if usage:

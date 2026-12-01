@@ -107,6 +107,9 @@ async def admit_message(authority, event):
         accepted.set_result(None)
     try:
         return await asyncio.shield(waiter)
+    except asyncio.CancelledError:
+        orphan_native_waiter(authority, receipt, waiter, event)
+        raise
     except AuthorityRefusal as exc:
         row = admissions.get(admission_id=receipt.admission_id)
         if row is not None and row.status == 'terminal':
@@ -119,6 +122,49 @@ async def admit_message(authority, event):
     finally:
         if adopters.get(receipt.admission_id) is event:
             del adopters[receipt.admission_id]
+
+
+def orphan_native_waiter(authority, receipt, waiter, event):
+    """The adapter task awaiting this admission's reply was cancelled first: a platform reconcile
+    retiring its adapter (``cancel_background_tasks``), a session command. The shielded turn runs
+    on in the drain, which would hand its reply to this waiter and send nothing itself, so the
+    reply was lost without a log line. The drain owns the delivery instead (``deliver_settled``,
+    which resolves the platform's CURRENT adapter at send time); a turn the cancel stopped
+    (``/stop``, ``/new``) still settles with no reply, so nothing goes out for it."""
+    admission_id = receipt.admission_id
+    unclaimed = admission_id in authority.native_waiters
+    authority.native_waiters.discard(admission_id)
+    if unclaimed:
+        # Still queued, or claimed before this waiter registered: it runs as a no-waiter turn.
+        logger.info('Delivery waiter for admission %s ended before its turn ran; the drain '
+                    'delivers its reply', admission_id)
+        return
+    if not waiter.done():
+        # Claimed as a waited turn and not settled yet: its end hands the reply to the drain.
+        _registry(authority, 'orphaned_waiters')[admission_id] = True
+        logger.info('Delivery waiter for admission %s ended mid-turn; the drain delivers its reply',
+                    admission_id)
+        return
+    if waiter.cancelled() or waiter.exception() is not None or not waiter.result():
+        return
+    # Settled and handed to this waiter, which was cancelled before it resumed to send it.
+    live = authority.sessions.get(receipt.ref.session_id)
+    adapter = authority.runner._adapter_for_source(event.source)
+    if live is None or adapter is None:
+        logger.warning('Reply for admission %s lost its delivery waiter and has no live adapter '
+                       'to send it; it was not delivered', admission_id)
+        return
+    logger.warning('Reply for admission %s lost its delivery waiter after it settled; the drain '
+                   'delivers it on the current adapter', admission_id)
+    authority.pending_deliveries[admission_id] = (adapter, event, live.route, waiter.result(), None)
+    from gateway.session_runtime_workers import track_mutation
+    track_mutation(authority, deliver_settled(authority, admission_id))
+
+
+def take_orphaned_waiter(authority, admission_id):
+    """True once if this waited admission's delivery waiter was cancelled mid-turn
+    (``orphan_native_waiter``): the drain sends its reply instead."""
+    return _registry(authority, 'orphaned_waiters').pop(admission_id, None) is not None
 
 
 def _marker_adopters(authority):
@@ -393,6 +439,12 @@ async def execute_admission(authority, ref, row):
             authority.pending_results[row['admission_id']] = {
                 'result': result, 'usage': captured.get('usage', {}),
                 **({'session_usage': captured['session_usage']} if 'session_usage' in captured else {})}
+            if native and take_orphaned_waiter(authority, row['admission_id']):
+                native = False  # its waiter's adapter task was cancelled mid-turn: the drain sends
+                if response:
+                    logger.warning('Reply for admission %s lost its delivery waiter mid-turn (its adapter '
+                                   'task was cancelled, e.g. by a platform reconcile); the drain delivers '
+                                   'it on the current adapter', row['admission_id'])
             if not is_api and response:
                 adapter = authority.runner._adapter_for_source(event.source)
                 if adapter is not None:
@@ -495,6 +547,7 @@ async def deliver_settled(authority, admission_id):
     delivered = False
     try:
         with await _execution_scope(authority, home):
+            adapter = _live_adapter(authority, event, adapter)
             delivered = await deliver_response(adapter, event, session_key, response)
     except Exception:
         logger.exception('Delivery of settled admission %s failed', admission_id)
@@ -505,6 +558,13 @@ async def deliver_settled(authority, admission_id):
         await _release_turn_marker(authority, event)
         await close_producer_turn(
             authority, admission_id, ProcessingOutcome.SUCCESS if delivered else ProcessingOutcome.FAILURE)
+
+
+def _live_adapter(authority, event, captured):
+    """The adapter answering ``event`` NOW: a platform reconcile may have replaced the one captured when
+    the turn ended. The captured one when nothing resolves (no source, the platform is down)."""
+    resolve, source = getattr(authority.runner, '_adapter_for_source', None), getattr(event, 'source', None)
+    return (resolve(source) if callable(resolve) and source is not None else None) or captured
 
 
 async def deliver_response(adapter, event, session_key, response):

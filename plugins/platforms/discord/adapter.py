@@ -3883,6 +3883,14 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         # Pairing is a first-class grant in the gateway auth union; honor it here too.
         if self._is_pairing_approved_user(user_id):
             return True
+        # Match the gateway's chat-scoped group grant at this earlier ingress gate.
+        # Require validated guild-channel context; never turn a room grant into DM access.
+        extra = getattr(getattr(self, "config", None), "extra", None) or {}
+        room_grants = self._gate_csv_set(extra.get("group_allowed_chats"))
+        if not is_dm and channel_ids and (
+            "*" in room_grants or channel_ids & room_grants
+        ):
+            return True
         if not has_users and not has_roles:
             if self._discord_allow_all_users():
                 return True

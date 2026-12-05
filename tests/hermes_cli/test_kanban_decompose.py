@@ -190,7 +190,7 @@ def test_decompose_explicit_default_assignee_wins_over_root_assignee(kanban_home
     assert c1.assignee == "docs"
 
 
-def test_decompose_fanout_false_invalid_llm_assignee_uses_default(kanban_home):
+def test_decompose_fanout_false_leaves_the_card_alone(kanban_home):
     with kbc.connect() as conn:
         tid = kb.create_task(conn, title="route me safely", triage=True)
 
@@ -215,11 +215,16 @@ def test_decompose_fanout_false_invalid_llm_assignee_uses_default(kanban_home):
         for p in patches:
             p.stop()
 
-    assert outcome.ok, outcome.reason
+    # fanout=false no longer rewrites the card: title/body stay the author's text, the suggestion
+    # is recorded as a comment, and nothing is promoted out of triage (T855 ruling).
+    assert outcome.ok is False and "no fanout" in outcome.reason
     with kbc.connect() as conn:
         task = kb.get_task(conn, tid)
+        comments = kb.list_comments(conn, tid)
     assert task is not None
-    assert task.assignee == "fallback"
+    assert task.title == "route me safely" and task.body in (None, "")
+    assert task.status == "triage"
+    assert "suggested assignee: fallback" in "\n".join(c.body for c in comments)
 
 
 def test_load_routing_falls_back_to_defaults_when_config_unreadable(kanban_home, monkeypatch):

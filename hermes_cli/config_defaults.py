@@ -1887,8 +1887,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Comment authors whose ruling makes a triage card ineligible for the
         # auto-decompose sweep (the aux prompt sees only title/body, so a rewrite
         # silently discards a ruling recorded in comments). Lowercase, matched
-        # case-insensitively; empty list disables the author guard.
-        "auto_decompose_skip_authors": ["cortex", "main", "brian"],
+        # case-insensitively. Empty (the default) disables the author guard; set it
+        # to the names your coordinators comment under, e.g. ["coordinator", "reviewer"].
+        "auto_decompose_skip_authors": [],
         # Title markers (case-insensitive regex) that keep a triage card out of the
         # auto-decompose sweep — a held card must stay parked until a human runs
         # `hermes kanban decompose <id>`. Empty list disables the title guard.

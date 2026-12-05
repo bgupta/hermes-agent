@@ -1,6 +1,6 @@
 """Auto-decompose leaves ruled and held triage cards alone.
 
-Regression for the 2026-12-05 C190/C191 incidents: the sweeper's aux prompt carries only
+Regression for the swept-ruled-card incidents: the sweeper's aux prompt carries only
 ``task_id`` / ``title`` / ``body`` (comments are invisible to it), and a no-fan-out reply
 falls back to the specify path, which replaces the title and body and promotes triage ->
 todo. A card whose ruling lived in a comment was rewritten that way, and a held card was
@@ -81,7 +81,12 @@ def test_hold_title_marker_is_skipped(monkeypatch, board):
 
 
 def test_ruling_comment_author_is_skipped(monkeypatch, board):
-    ruled = board("recapture card", comments=("cortex",))
+    # The author guard is off until configured — name the ruling authors first.
+    monkeypatch.setattr(
+        "hermes_cli.config.load_config_readonly",
+        lambda: {"kanban": {"auto_decompose_skip_authors": ["coordinator", "reviewer"]}},
+    )
+    ruled = board("recapture card", comments=("coordinator",))
     plain = board("another card")
     calls = _patch_decompose(monkeypatch, [ruled, plain])
     assert asyncio.run(_to_thread_process_service(_dispatcher().auto_decompose_tick, 5)) == 1
@@ -100,7 +105,8 @@ def test_skip_does_not_spend_the_per_tick_budget(monkeypatch, board):
 
 def test_skip_policy_defaults_and_config_override():
     authors, patterns = _resolve_auto_decompose_skip(dict)
-    assert {"cortex", "main", "brian"} <= authors
+    # Defaults: the author guard is off (empty), the held-title markers are on.
+    assert authors == frozenset()
     assert any(p.search("PERMANENT HOLD") for p in patterns)
     assert any(p.search("do not execute") for p in patterns)
     assert any(p.search("DO-NOT-RUN") for p in patterns)
@@ -121,8 +127,11 @@ def test_policy_fails_safe_on_config_error():
     def boom():
         raise RuntimeError("config unreadable")
 
+    # An unreadable config leaves the author guard off (the default) but keeps the
+    # held-title markers: a guard that fails open must still park what it can see.
     authors, patterns = _resolve_auto_decompose_skip(boom)
-    assert "cortex" in authors and patterns
+    assert authors == frozenset()
+    assert any(p.search("PERMANENT HOLD") for p in patterns)
 
 
 def test_empty_skip_lists_disable_the_guards(monkeypatch, board):

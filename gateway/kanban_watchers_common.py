@@ -97,7 +97,7 @@ def _resolve_auto_decompose_settings(load_config: Callable[[], Any]) -> tuple[bo
     return bool(kcfg.get("auto_decompose", True)), max(per_tick, 1)
 
 
-_DEFAULT_AUTO_DECOMPOSE_SKIP_AUTHORS: tuple[str, ...] = ("cortex", "main", "brian")
+_DEFAULT_AUTO_DECOMPOSE_SKIP_AUTHORS: tuple[str, ...] = ()
 _DEFAULT_AUTO_DECOMPOSE_HOLD_PATTERNS: tuple[str, ...] = (
     r"\bDO\s+NOT\s+EXECUTE\b",
     r"\bPERMANENT\s+HOLD\b",
@@ -116,7 +116,8 @@ def _resolve_auto_decompose_skip(
     that carries a coordinator/owner ruling is therefore not safe to sweep: the rewrite
     silently discards the ruling, and any children it creates dispatch immediately.
 
-    ``kanban.auto_decompose_skip_authors`` (default ``cortex, main, brian``) lists comment
+    ``kanban.auto_decompose_skip_authors`` (default: empty, i.e. the guard is off until you
+    name the authors whose comments are rulings, e.g. ``["coordinator", "reviewer"]``) lists comment
     authors that mark a card as ruled; ``kanban.auto_decompose_hold_title_patterns``
     (regex, case-insensitive) lists title markers such as ``DO NOT EXECUTE`` or
     ``PERMANENT HOLD``. A skipped card stays in triage for a human

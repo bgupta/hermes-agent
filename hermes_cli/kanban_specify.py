@@ -65,6 +65,9 @@ _USER_TEMPLATE = """Task id: {task_id}
 Current title: {title}
 Current body:
 {body}
+
+Recent comments (a coordinator ruling here outranks the draft — never contradict one):
+{comments}
 """
 
 
@@ -116,6 +119,70 @@ def _title_body(parsed: dict) -> tuple[Optional[str], Optional[str]]:
     return (title.strip() if title else None), _nonblank(parsed.get("body"))
 
 
+# A comment by one of these authors is a ruling: it outranks whatever the model would write, and the
+# aux prompt cannot see comments unless they are passed in explicitly. Empty by default — the guard is
+# off until an operator names the authors — and the live list is ``kanban.ruling_authors``; this tuple
+# is only the fallback when config is unreadable.
+_RULING_AUTHORS_DEFAULT: tuple[str, ...] = ()
+_RECENT_COMMENTS = 12
+_COMMENT_CHARS = 600
+
+
+def _kanban_cfg() -> dict:
+    """``kanban:`` from the live config; ``{}`` when it cannot be read."""
+    try:
+        from hermes_cli.config import load_config_readonly
+
+        cfg = load_config_readonly()
+    except Exception:  # pragma: no cover - unreadable config is the fallback path
+        return {}
+    return cfg.get("kanban", {}) if isinstance(cfg, dict) else {}
+
+
+def _ruling_authors(kcfg: Optional[dict] = None) -> frozenset[str]:
+    """Lowercased authors whose comment marks a card as ruled (``kanban.ruling_authors``).
+
+    Empty (the default) disables the guard; set it to the names your coordinators comment under,
+    e.g. ``["coordinator", "reviewer"]``.
+    """
+    kcfg = _kanban_cfg() if kcfg is None else kcfg
+    raw = kcfg.get("ruling_authors")
+    if isinstance(raw, str):
+        raw = [a for a in re.split(r"[,\s]+", raw) if a]
+    if not isinstance(raw, (list, tuple)):
+        raw = _RULING_AUTHORS_DEFAULT
+    return frozenset(str(a).strip().lower() for a in raw if str(a).strip())
+
+
+def _recent_comments(conn, task_id: str, limit: int = _RECENT_COMMENTS) -> list:
+    """Newest ``limit`` comments, oldest-first — the window the model is allowed to see."""
+    try:
+        comments = kb.list_comments(conn, task_id)
+    except Exception:  # pragma: no cover - a comment read must never strand a card
+        return []
+    return comments[-limit:]
+
+
+def _comments_block(comments) -> str:
+    """Prompt block for a card's comments; ``(none)`` when it has none."""
+    if not comments:
+        return "(none)"
+    lines = []
+    for c in comments:
+        author = (getattr(c, "author", "") or "").strip() or "unknown"
+        body = _truncate((getattr(c, "body", "") or "").strip(), _COMMENT_CHARS)
+        lines.append(f"- {author}: {body}")
+    return "\n".join(lines)
+
+
+def _ruling_comment(comments, authors: frozenset[str]):
+    """The first comment written by a ruling author, else ``None``."""
+    for c in comments:
+        if ((getattr(c, "author", "") or "").strip().lower()) in authors:
+            return c
+    return None
+
+
 def _profile_author(default: str = "specifier") -> str:
     """Same identity contract as ``hermes_cli.kanban._profile_author``; ``$USER`` as the last
     resort for a human running the CLI outside any profile."""
@@ -134,12 +201,18 @@ def _load_triage_task(task_id: str) -> tuple[Optional[kb.Task], str]:
     return task, ""
 
 
-def _task_prompt_fields(task: kb.Task) -> dict[str, str]:
-    """Bounded ``task_id``/``title``/``body`` for the user prompt templates."""
+def _task_prompt_fields(task: kb.Task, comments=None) -> dict[str, str]:
+    """Bounded prompt fields for the user templates.
+
+    ``comments`` is the card's discussion. It is part of the prompt because a coordinator's ruling
+    lives there: the model never sees comments otherwise, and a rewrite that cannot see a ruling
+    silently discards it.
+    """
     return {
         "task_id": task.id,
         "title": _truncate(task.title or "", 400),
         "body": _truncate(task.body or "(no body)", 4000),
+        "comments": _comments_block(comments or []),
     }
 
 
@@ -192,6 +265,7 @@ def specify_task(
     *,
     author: Optional[str] = None,
     timeout: Optional[int] = None,
+    force: bool = False,
 ) -> SpecifyOutcome:
     """Specify one triage task and promote it to ``todo``. Expected failures
     (not in triage, no aux client, API error, malformed reply) surface as
@@ -200,9 +274,21 @@ def specify_task(
     if task is None:
         return SpecifyOutcome(task_id, False, reason)
 
+    with kbc.connect_closing() as conn:
+        comments = _recent_comments(conn, task_id)
+    if not force:
+        ruling = _ruling_comment(comments, _ruling_authors())
+        if ruling is not None:
+            return SpecifyOutcome(
+                task_id,
+                False,
+                f"ruled by {ruling.author}: refusing to rewrite a ruled card "
+                "(re-run with --force after diffing the ruling)",
+            )
+
     raw, reason = _call_aux(
         "specify", task_id, aux_task="triage_specifier", system=_SYSTEM_PROMPT,
-        user=_USER_TEMPLATE.format(**_task_prompt_fields(task)),
+        user=_USER_TEMPLATE.format(**_task_prompt_fields(task, comments)),
         max_tokens=HERMES_KANBAN_SPECIFY_MAX_TOKENS, timeout=timeout or 120,
     )
     if raw is None:

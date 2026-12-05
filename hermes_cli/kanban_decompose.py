@@ -9,10 +9,14 @@ it wakes back up when the graph completes and its assignee (the orchestrator
 profile) can judge completion and add more work.
 
 Mirrors ``kanban_specify`` (lazy aux import, lenient parse, never raises on
-expected failures). ``fanout=false`` collapses to the ``specify`` behaviour
-(tighten + promote, no children), making ``decompose`` a strict superset.
-Unknown assignees are rewritten to ``default_assignee`` — a child NEVER ends
-up with ``assignee=None``.
+expected failures). ``fanout=false`` means the card is a single unit: it stays
+exactly as written (title and body are the author's text and are never rewritten
+here), the model's suggestion is kept as a comment, and the card stays in triage
+for a coordinator to specify explicitly. Unknown assignees are rewritten to
+``default_assignee`` — a child NEVER ends up with ``assignee=None``.
+
+A card carrying a ruling comment (``kanban.ruling_authors``) is refused unless
+``force=True``: the prompt cannot outrank a ruling it can now read.
 """
 
 from __future__ import annotations
@@ -27,7 +31,8 @@ from hermes_cli.kanban_db_graph import decompose_triage_task
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import profiles as profiles_mod
 from hermes_cli.kanban_specify import (
-    _call_aux, _extract_json_blob, _load_triage_task, _task_prompt_fields, _title_body,
+    _call_aux, _extract_json_blob, _load_triage_task, _recent_comments, _ruling_authors,
+    _ruling_comment, _task_prompt_fields, _title_body,
 )
 from hermes_cli.kanban_specify import _profile_author as _specify_author
 
@@ -81,14 +86,13 @@ return:
   {
     "fanout": false,
     "rationale": "<one sentence>",
-    "title": "<tightened title>",
-    "body":  "<concrete spec for a single worker>",
     "assignee": "<profile name from the roster, or null for default>"
   }
 
-In that case the task stays as one work item, just with a tightened spec and
-a concrete assignee. If no profile fits, use null and the system will route to
-the default_assignee.
+Do NOT return a title or a body with fanout=false. The card keeps its own text —
+its title and body belong to the author and are never rewritten by this call —
+and your suggested spec is kept as a comment for a coordinator to review. If no
+profile fits, use null and the system will route to the default_assignee.
 
 No preamble, no closing remarks, no code fences. Output only the JSON object.
 """
@@ -98,6 +102,10 @@ _USER_TEMPLATE = """Task id: {task_id}
 Title: {title}
 Body:
 {body}
+
+Recent comments (a coordinator ruling here outranks your plan — never contradict one; a body or
+title in your reply is advisory only, the card's own text is kept):
+{comments}
 
 Available profiles (assignees you may pick from):
 {roster}
@@ -219,22 +227,36 @@ def _load_routing(*, root_assignee: Optional[str] = None) -> _Routing:
 
 
 def _apply_single(task: kb.Task, parsed: dict, routing: _Routing, author: str) -> DecomposeOutcome:
-    """``fanout=false``: single-task spec promotion (same effect as specify)."""
+    """``fanout=false``: the card is a single unit — leave its title and body alone.
+
+    A title/body rewrite from an aux reply is how rulings get silently discarded (the card's text is
+    the only durable place a coordinator's decision survives a sweep). The suggestion is preserved as
+    a comment instead, the card keeps its own text, and it stays in triage for an explicit
+    ``hermes kanban specify``. Returns ``ok=False`` on purpose: nothing was promoted.
+    """
     title_val, body_val = _title_body(parsed)
     assignee_val = None
     if not task.assignee:
         assignee_val = _normalize_assignee_choice(
             parsed.get("assignee"), default_assignee=routing.default_assignee, valid_names=routing.valid_names,
         )
-    if title_val is None and body_val is None:
-        return DecomposeOutcome(task.id, False, "decomposer returned fanout=false with no title/body")
-    with kbc.connect_closing() as conn:
-        ok = kb.specify_triage_task(
-            conn, task.id, title=title_val, body=body_val, assignee=assignee_val, author=author,
-        )
-    if not ok:
-        return DecomposeOutcome(task.id, False, "task moved out of triage before promotion")
-    return DecomposeOutcome(task.id, True, "single task (no fanout)", fanout=False, new_title=title_val)
+    note = ["decomposer: no fan-out — card left unchanged"]
+    if isinstance(parsed.get("rationale"), str) and parsed["rationale"].strip():
+        note.append(f"rationale: {parsed['rationale'].strip()}")
+    if title_val:
+        note.append(f"suggested title: {title_val}")
+    if body_val:
+        note.append(f"suggested body:\n{body_val}")
+    if assignee_val:
+        note.append(f"suggested assignee: {assignee_val}")
+    try:
+        with kbc.connect_closing() as conn:
+            kb.add_comment(conn, task.id, author, "\n".join(note))
+    except Exception:
+        logger.debug("decompose: could not record the no-fan-out suggestion on %s", task.id)
+    return DecomposeOutcome(
+        task.id, False, "no fanout: card left unchanged (suggestion kept as a comment)",
+    )
 
 
 def _clean_children(task_id: str, raw_tasks: list, routing: _Routing) -> tuple[list[dict], str]:
@@ -305,19 +327,32 @@ def decompose_task(
     *,
     author: Optional[str] = None,
     timeout: Optional[int] = None,
+    force: bool = False,
 ) -> DecomposeOutcome:
     """Decompose a triage task into a graph of child tasks. Expected failures
-    (not in triage, no aux client, API error, malformed/empty reply) surface
-    as ``ok=False``."""
+    (not in triage, no aux client, API error, malformed/empty reply, a ruling
+    comment unless ``force``) surface as ``ok=False``."""
     task, reason = _load_triage_task(task_id)
     if task is None:
         return DecomposeOutcome(task_id, False, reason)
+
+    with kbc.connect_closing() as conn:
+        comments = _recent_comments(conn, task_id)
+    if not force:
+        ruling = _ruling_comment(comments, _ruling_authors())
+        if ruling is not None:
+            return DecomposeOutcome(
+                task_id,
+                False,
+                f"ruled by {ruling.author}: refusing to decompose a ruled card "
+                "(re-run with --force after diffing the ruling)",
+            )
 
     routing = _load_routing(root_assignee=task.assignee)
     raw, reason = _call_aux(
         "decompose", task_id, aux_task="kanban_decomposer", system=_SYSTEM_PROMPT,
         user=_USER_TEMPLATE.format(
-            **_task_prompt_fields(task),
+            **_task_prompt_fields(task, comments),
             roster=_format_roster(routing.roster),
             default_assignee=routing.default_assignee,
         ),

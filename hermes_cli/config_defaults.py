@@ -1884,6 +1884,26 @@ DEFAULT_CONFIG = {
         # Max triage tasks decomposed per tick, bounding the aux-LLM burst from a bulk load. Excess
         # defers to the next tick.
         "auto_decompose_per_tick": 3,
+        # Comment authors whose comment marks a triage card as ruled: specify/decompose refuse to
+        # rewrite such a card (their prompt would otherwise be blind to the ruling) and the
+        # auto-decompose sweeper skips it. `--force` overrides after diffing the ruling. Lowercase,
+        # matched case-insensitively. Empty (the default) disables the guard; set it to the names
+        # your coordinators comment under, e.g. ["coordinator", "reviewer"].
+        "ruling_authors": [],
+        # Comment authors whose ruling makes a triage card ineligible for the
+        # auto-decompose sweep (the aux prompt sees only title/body, so a rewrite
+        # silently discards a ruling recorded in comments). Lowercase, matched
+        # case-insensitively; empty list disables the author guard. Leave unset to
+        # follow `ruling_authors` so the two guards cannot drift apart.
+        "auto_decompose_skip_authors": [],
+        # Title markers (case-insensitive regex) that keep a triage card out of the
+        # auto-decompose sweep — a held card must stay parked until a human runs
+        # `hermes kanban decompose <id>`. Empty list disables the title guard.
+        "auto_decompose_hold_title_patterns": [
+            r"\bDO\s+NOT\s+EXECUTE\b",
+            r"\bPERMANENT\s+HOLD\b",
+            r"\bDO-NOT-[A-Za-z0-9_-]+",
+        ],
         # Running tasks with no heartbeat (last_heartbeat_at) for this many seconds are reclaimed to
         # ready on the next tick; a still-running local worker is terminated first. 0 = off.
         "dispatch_stale_timeout_seconds": 14400,

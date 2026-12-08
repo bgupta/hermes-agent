@@ -4884,7 +4884,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             getattr(message, "channel", None), parent_channel_id,
             free_channels=self._discord_free_response_channels(),
             threads_mode=settings.thread_mode, overrides=settings.overrides,
-            thread_cls=discord.Thread, self_id=str(user.id) if user else None,
+            thread_cls=discord.Thread, self_id=str(user.id) if user else None,  # ty: ignore[missing-attribute]  # optional discord import
         )
 
     def _raw_mentioned_user_ids(self, message: Any) -> set:

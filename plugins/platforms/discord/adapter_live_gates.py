@@ -31,7 +31,7 @@ class DiscordLiveGatesMixin:
         """Parse free_response_thread_mode / _overrides once per config load (not per message)."""
         from plugins.platforms.discord.free_response import derive_settings
         self._free_response_cache = derive_settings(
-            getattr(getattr(self, "config", None), "extra", None), self._gate_env, self.name)
+            getattr(getattr(self, "config", None), "extra", None), self._gate_env, self.name)  # ty: ignore[missing-attribute]  # DiscordAdapter attribute
 
     def _free_response_settings(self):
         if getattr(self, "_free_response_cache", None) is None:
